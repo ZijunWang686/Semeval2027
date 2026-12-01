@@ -66,8 +66,8 @@ Input: image + written question. Output: text answer. All rows below use the ful
 | E7: 7B QA-only LoRA             | evidence                     |         32 |       0.8549 |      0.8661 |      0.8458 |  30.178 |  0.5108 |      1.0 |
 | E8: 7B joint BF16 LoRA          | evidence                     |         32 |       0.8554 |      0.8679 |      0.8447 |  26.957 |  0.5094 |      1.0 |
 | E9: 7B joint BF16 LoRA          | evidence                     |         48 |       0.8597 |      0.8673 |      0.8536 | 28.5358 |  0.5122 |      1.0 |
-| E10: Static Visual RAG         | evidence + q1 snippets       |         48 |     0.850901 |    0.853145 |    0.850334 | 30.4149 | 0.482969 |      1.0 |
-| E11: Selective ReAct RAG       | evidence + verified hint     |         48 |     0.858400 |    0.866570 |    0.851894 | 32.1524 | 0.509303 |      1.0 |
+| E10: Static Visual RAG         | evidence + q1 snippets       |         48 |     0.8509 |    0.8531 |    0.8503 | 30.4149 | 0.4829 |      1.0 |
+| E11: Selective ReAct RAG       | evidence + verified hint     |         48 |     0.8584 |    0.8665 |    0.8518 | 32.1524 | 0.5093 |      1.0 |
 
 Selected setting: **evidence + 48 tokens** (E9). The 64-token reference is the E1 evidence row, not a separate run. E7 uses Qwen2.5-Omni-7B with BF16 LoRA (rank 8, alpha 16, 1 epoch, 10,000 Task 2 training items only) and the same evidence/32 inference; it differs from E6 by model size and training data only. E8 uses Qwen2.5-Omni-7B with joint BF16 LoRA (rank 16, alpha 32, 10,000 QA + 10,000 SQA inputs); checkpoint-3,500 was selected as best on a fixed 200-item dev subset. E9 is E8 with the output cap raised from 32 to 48 tokens.
 
