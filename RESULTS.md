@@ -66,6 +66,8 @@ Input: image + written question. Output: text answer. All rows below use the ful
 | E7: 7B QA-only LoRA             | evidence                     |         32 |       0.8549 |      0.8661 |      0.8458 |  30.178 |  0.5108 |      1.0 |
 | E8: 7B joint BF16 LoRA          | evidence                     |         32 |       0.8554 |      0.8679 |      0.8447 |  26.957 |  0.5094 |      1.0 |
 | E9: 7B joint BF16 LoRA          | evidence                     |         48 |       0.8597 |      0.8673 |      0.8536 | 28.5358 |  0.5122 |      1.0 |
+| E10: Static Visual RAG         | evidence + q1 snippets       |         48 |     0.850901 |    0.853145 |    0.850334 | 30.4149 | 0.482969 |      1.0 |
+| E11: Selective ReAct RAG       | evidence + verified hint     |         48 |     0.858400 |    0.866570 |    0.851894 | 32.1524 | 0.509303 |      1.0 |
 
 Selected setting: **evidence + 48 tokens** (E9). The 64-token reference is the E1 evidence row, not a separate run. E7 uses Qwen2.5-Omni-7B with BF16 LoRA (rank 8, alpha 16, 1 epoch, 10,000 Task 2 training items only) and the same evidence/32 inference; it differs from E6 by model size and training data only. E8 uses Qwen2.5-Omni-7B with joint BF16 LoRA (rank 16, alpha 32, 10,000 QA + 10,000 SQA inputs); checkpoint-3,500 was selected as best on a fixed 200-item dev subset. E9 is E8 with the output cap raised from 32 to 48 tokens.
 
@@ -90,11 +92,51 @@ Exact prompt text and generation arguments are recorded in prediction `.meta.jso
 | E7 | 7B QA-only BF16 LoRA       | Task 2 English train (image + written question), 10,000 items | Complete QA dev         | Completed; full-dev QA scored, 1,000 items                     |
 | E8 | 7B joint BF16 LoRA         | Paired English train, 10,000 + 10,000 inputs                  | Complete QA and SQA dev | Completed; checkpoint-3,500, both tasks scored 1,000 dev items |
 | E9 | E8 + 48-token cap          | E8 checkpoint-3,500                                           | Complete QA and SQA dev | Completed; 48 tokens, both tasks scored 1,000 dev items        |
+| E10 | Static Visual RAG        | E8 checkpoint-3,500                                           | Complete English QA dev | Completed; shared q1, 1,000 scored                            |
+| E11 | Selective ReAct, relaxed gate | E8 checkpoint-3,500                                        | Complete English QA dev | Completed; dynamic q2 when requested, 1,000 scored           |
 
 The best measured configuration for both tasks is **E9: evidence + 48 tokens + 7B joint BF16 LoRA**, with QA F1=0.859674 and SQA F1=0.859885. Against the 32-token E8 (QA 0.855361, SQA 0.855884), raising the cap to 48 tokens improves QA by **+0.004313** and SQA by **+0.004001**; P is essentially unchanged (−0.000575 QA, −0.001060 SQA) while R rises materially (+0.008960 QA, +0.008746 SQA), confirming the 32-token cap was truncating answers and the extra tokens add real content. BLEU rises +1.58 and ROUGE-L +0.0026 on both tasks, ruling out BERTScore-only noise. Within the 3B series, E6 improves over E3 by +0.003941 (QA) and +0.005559 (SQA). Adding BGE-M3 RAG to E3 (E5) decreases QA F1 by 0.020140; P, R, BLEU and ROUGE-L also decrease, while Coverage stays 1.0. E4 differs from E2 by +0.000857 F1. E5 exceeds E4 by 0.032225 F1, but their inference backends differ, so this is not an isolated adapter comparison. These results do not identify the cause of the decline or imply that RAG in general cannot help. Task 1 RAG experiments have not been run.
 
 
 Use `scorer/score_json.py` to save scores without automatically overwriting this table. Update the exact experiment row after evaluation.
+
+## E10–E11 — Bright Data wave evaluation (2026-12-01)
+
+Both settings use the same 7B BF16 LoRA checkpoint-3,500, English evidence prompt,
+48-token greedy decoding, and the same 1,000 QA dev IDs. E10 generates answers using
+the top three eligible organic snippets per q1. E11 starts from the saved E9 draft,
+consults cached q1 results when its planner triggers, and requests a new q2 only
+after reviewing q1. It regenerates an answer only when it selects an evidence hint.
+
+| Comparison | Paired Δ BERTScore-F1 | 95% percentile CI | Modified vs E9 | Improved vs E9 | Worsened vs E9 |
+|---|---:|---:|---:|---:|---:|
+| E10 − E9 (0.859674) | −0.008773 | [−0.011319, −0.006219] | 935 | 368 | 567 |
+| E11 − E9 (0.859674) | −0.001274 | [−0.002159, −0.000482] | 88 | 33 | 55 |
+| E11 − E10 | +0.007499 | [+0.004891, +0.010097] | — | — | — |
+
+The paired bootstrap used 10,000 resamples of question IDs (seed 42). E11 recovers much
+of the F1 lost by static retrieval and makes **79.6% fewer standalone searches**.
+E9 has the highest full-dev QA F1 of the three.
+
+| Setting | Search-triggered | Answer updated | Standalone searches (unique) | Cumulative first-fetch latency (s) | Observed arm cache hit rate |
+|---|---:|---:|---:|---:|---:|
+| E10 | 1,000/1,000 (100.0%) | 935/1,000 (93.5%) | 1,000 (998) | 12,819.51 | 0.2% |
+| E11 | 156/1,000 (15.6%) | 88/1,000 (8.8%) | 204 (168) | 2,248.10 | 94.1% |
+
+E11's 204 searches comprise 156 q1 lookups and 48 q2 lookups. Its observed cache
+hit rate includes q1 reuse from E10. Cumulative first-fetch latency sums the stored
+first live lookup durations across logical searches, counting repeated queries and
+excluding two E10 malformed SERPs with unavailable latency. It is a cost proxy
+rather than elapsed wall time. The shared run took **8,682.41 s (2 h 24 m 42 s)** of
+measured active stage time across attempts, including scoring. Wave 1 search took
+2,023.77 s and Wave 2 search took 142.00 s with up to eight concurrent requests.
+These runs evaluated English QA only.
+
+The QA main table preserves E9's historical BLEU. E10/E11 BLEU used FLORES-200,
+whereas the earlier server scorer fell back to the `intl` tokenizer for E9.
+
+Artifacts: `outputs/E10_E11_waves_qa_dev/` on the Mac. The server run is under
+`/root/rivermind-data/mmcqa-experiments/E10_E11_waves_qa_dev/`.
 
 ## E3 training completion — 2026-10-20
 
@@ -243,40 +285,3 @@ Gain_l = F1_l(E8) − F1_l(Base), per task. Flag positive transfer vs negative t
 ### Language-family grouping (optional)
 
 Arabic variants · South Asian · European · African — analyze transfer behavior by family.
-# 论文大纲与实验规划
-
-## 一、论文结构
-
-| 章节 | 内容 | 对应实验 |
-| :--- | :--- | :--- |
-| **1. Introduction** | 研究背景、挑战、研究动机与贡献 | 整体研究 |
-| **2. Task and Dataset** | MMCQA 任务、QA/SQA、数据集与语言分布 | 官方数据集 |
-| **3. Methodology** | Evidence-aware Prompting、LoRA 适配、联合训练框架 | E1–E8 |
-| **4. Experimental Setup** | 3B/7B 模型、训练参数、推理配置、评价指标 | E0–E9 |
-| **5. Main Experimental Results** | Prompt 消融、QLoRA、联合训练、模型规模对比、RAG | E0–E8 |
-| **6. Generation Length Optimization** | 输出长度对比与优化 | E9：48 tokens |
-| **7. Zero-Shot Cross-Lingual Evaluation** | 原始 7B Base 与 E8 在16种非英语语言上的对比 | 待完成 |
-| **8. Error Analysis and Discussion** | 语言迁移差异、文化知识缺失、视觉错误、幻觉 | 待完成 |
-| **9. Conclusion** | 研究总结、局限性与未来工作 | 全部实验 |
-
----
-
-## 二、实验编号整理
-
-* **E0–E2**：官方基线与 Prompt 消融。
-* **E3**：Task 2 QLoRA 及跨任务迁移。
-* **E4–E5**：RAG 消融。
-* **E6**：3B Joint QLoRA。
-* **E7**：7B QA-only LoRA。
-* **E8**：7B Joint BF16 LoRA。
-* **E9**：E8 + 48-token 生成长度优化。
-
----
-
-## 三、论文核心贡献
-
-建议归纳为以下三个方面：
-
-1. **Prompt 与模型适配**：提出 Evidence-aware Prompting 和跨任务联合 LoRA 适配方法。
-2. **系统性实验分析**：深入研究 RAG、模型规模、生成长度及联合训练对模型性能的影响。
-3. **跨语言泛化评测**：通过原始 7B Base 与 E8 的对照，系统评估英语训练的多模态模型在 16 种非英语语言上的零样本迁移能力。
