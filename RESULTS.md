@@ -59,8 +59,6 @@
 
 *注：带 `*` 的 E9/E10/E11/E15 BLEU 均已统一为官方 `FLORES-200` 分词器口径（E9 早期 `intl` 回退口径为 QA `28.5358` / SQA `28.2168`，复评仅更新 BLEU，BERTScore 与 ROUGE-L 完全不变）；E0–E8 保留早期 `intl` 口径。主排名以配对 mmBERT BERTScore-F1 为准。*
 
-**主线结论**：当前最佳配置为 **E9**（QA `0.8597` / SQA `0.8599`）。相比 32-token 的 E8，48 tokens 使 QA 提升 `+0.0043`、SQA 提升 `+0.0040`（Precision 基本不变，Recall 提升 `+0.009`），证实原 32-token 上限存在截断。
-
 ---
 
 ## 三、关键控制实验与诊断消融
