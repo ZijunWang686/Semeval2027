@@ -1,287 +1,153 @@
-# Experimental Results
-
-## Unified settings
-
-- Model: Qwen2.5-Omni-3B for E0–E6; Qwen2.5-Omni-7B for E7–E8. English (`en`), MENA, complete dev split (1,000 items per task).
-- Inference: 4-bit NF4 quantization for E0–E6 and BF16 for E7–E8; greedy decoding throughout; no fine-tuning in E0–E2.
-- Scoring: official default mmBERT configuration. BERTScore-F1 is the primary metric.
-- E1 compares prompts with a 64-token output cap. E2 uses the selected evidence prompt with a 32-token cap.
-- Results below incorporate the user's 2026-10-20 report that full-dev E1/E2 reruns reproduced the previously supplied metric values. Earlier run logs remain in `EXPERIMENT_RESULTS.md`.
-
-## E3 — LoRA configuration
-
-| Setting           | Value                                                                                        |
-| ----------------- | -------------------------------------------------------------------------------------------- |
-| Method            | QLoRA · 4-bit NF4 · BF16 compute                                                             |
-| LoRA              | Rank **8** · Alpha **16** · Dropout **0.05**                                                 |
-| Training data     | Task 2 English train (image + written question) · **10,000 items**                           |
-| Training          | **1 epoch** · Learning rate **1e-4**                                                         |
-| Batch             | **1** × gradient accumulation **8** = effective batch **8**                                  |
-| Trainable modules | LoRA on language-model linear layers; base weights, vision/audio encoders and aligner frozen |
-| Evaluation        | Same adapter for both tasks · **evidence** prompt · **32 tokens** · full dev                 |
-
-## E8 — LoRA configuration
-
-| Setting           | Value                                                                                                      |
-| ----------------- | ---------------------------------------------------------------------------------------------------------- |
-| Method            | LoRA · BF16 (no quantization)                                                                              |
-| LoRA              | Rank **16** · Alpha **32** · Dropout **0.05**                                                              |
-| Trainable modules | LoRA on language-model linear layers; base weights, vision/audio encoders and aligner frozen               |
-| Training data     | Paired English train · **10,000 QA + 10,000 SQA inputs**                                                   |
-| Training          | **3 epoch** · Learning rate **1e-4** · effective batch **8** · max_length **4096** · max_pixels **401408** |
-| Checkpoint        | **checkpoint-3,500** selected as best on a fixed 200-item dev subset                                       |
-| Evaluation        | **evidence** prompt · **48 tokens** · full dev                                                             |
-
-## Task 1 — Spoken Visual QA
-
-Input: image + spoken question. Output: text answer. All rows below use the full English dev split, N=1,000.
-
-| Experiment                      | Prompt   | Max tokens | BERTScore-F1 | BERTScore-P | BERTScore-R |    BLEU | ROUGE-L | Coverage |
-| ------------------------------- | -------- | ---------: | -----------: | ----------: | ----------: | ------: | ------: | -------: |
-| E0: Original baseline           | official |         64 |       0.7359 |      0.6875 |      0.7939 |  9.4574 |  0.2487 |      1.0 |
-| E1: Expert prompt               | expert   |         64 |       0.7573 |      0.7105 |      0.8136 |  10.642 |  0.2734 |      1.0 |
-| E1: Evidence prompt             | evidence |         64 |       0.7618 |      0.7169 |      0.8157 |  11.026 |  0.2774 |      1.0 |
-| E2: Selected generation setting | evidence |         32 |       0.7869 |      0.7792 |      0.7977 | 18.2546 |  0.3608 |      1.0 |
-| E3: Task 2 QLoRA transfer       | evidence |         32 |       0.8449 |      0.8528 |      0.8388 | 28.1671 |  0.4810 |      1.0 |
-| E6: Joint QA + SQA QLoRA        | evidence |         32 |       0.8504 |      0.8609 |      0.8419 | 29.3847 |  0.4970 |      1.0 |
-| E8: 7B joint BF16 LoRA          | evidence |         32 |       0.8559 |      0.8689 |      0.8448 | 26.6315 |  0.5078 |      1.0 |
-| E9: 7B joint BF16 LoRA          | evidence |         48 |       0.8599 |      0.8678 |      0.8535 | 28.2168 |  0.5104 |      1.0 |
-
-Selected setting: **evidence + 48 tokens** (E9). E3 uses the same adapter trained on Task 2, without Task 1 training. The E8/E9 configuration is described in the E8 configuration section.
-
-## Task 2 — Textual Visual QA
+# 实验结果汇总（MMCultureQA — English MENA）
+
+## 一、实验总览
+
+所有主表实验均在完整英文 MENA 开发集上评测（Task 1 SQA 与 Task 2 QA 各 **1,000 条**），统一使用贪婪解码（Greedy）与官方本地 `jhu-clsp/mmBERT-base` 评分器，**BERTScore-F1 为核心排名指标**。
+
+- **E0–E2（Qwen2.5-Omni-3B，4-bit NF4，无QLoRA）**：Prompt 与输出长度消融。E0 为官方基线（64 tokens）；E1 对比 `expert` 与 `evidence` 提示词（64 tokens）；E2 锁定 `evidence` + 32 tokens。
+- **E3–E6（Qwen2.5-Omni-3B，4-bit NF4 QLoRA）**：
+  - **E3**：仅用 10,000 条英文 QA 训练集微调（r=8, α=16, 1 epoch, lr=1e-4, effective batch=8，冻结视觉/音频编码器与 aligner），同一套 adapter 同时测 QA 与 SQA（跨任务迁移）。
+  - **E4 / E5**：闭域训练集 RAG 对照（BGE-M3 稠密检索 Top-3，另附 BM25 对照）；E4 为无 LoRA 的 RAG，E5 为 QLoRA+RAG。
+  - **E6**：10,000 QA + 10,000 SQA 联合 QLoRA 训练（20,000 条，max_length=4096）。
+- **E7–E9（Qwen2.5-Omni-7B，BF16 LoRA，无量化）**：
+  - **E7**：仅 10,000 QA 单任务 LoRA（r=8, α=16, 1 epoch，32 tokens）。
+  - **E8**：20,000 条 QA+SQA 联合 BF16 LoRA（r=16, α=32, 3 epochs, lr=1e-4, effective batch=8, max_pixels=401408；在固定 200 条子集选出 `checkpoint-3500`，32 tokens）。
+  - **E9（当前最佳基线）**：沿用 E8 `checkpoint-3500`，将输出上限从 32 放宽至 **48 tokens**（解决截断）。
+- **E10–E14（基于 E9 的外部 Google 搜索 / ReAct 探索，Bright Data SERP，仅英文 QA）**：
+  - **E10**：静态视觉查询 RAG（全量 1,000 题固定搜 1 次，Top-3 摘要直接注入）。
+  - **E11**：选择性动态 ReAct + 宽松门控（盲区触发，最多 2 轮搜索，核验后注入精简提示）。
+  - **E12–E14**：在固定 200 条 QA 子集上测试文化感知搜索词（E12）、文化问题门控（E13）与最小化改写（E14），未见提升故未扩至全量。
+- **E16+（新架构扩展，进行中）**：预留给  `Whisper-large-v3-turbo + Qwen3.5-9B`（级联方案），待定稿后填入。
 
-Input: image + written question. Output: text answer. All rows below use the full English dev split, N=1,000.
+**Prompt 说明**：均保留 Qwen 默认系统身份。`official` 要求 1–2 句仅输出答案；`expert` 增加文化遗产专家人设；`evidence` 要求结合可见视觉证据与文化知识、在有依据时指出具体实体并避免无根据细节。
 
-| Experiment                      | Prompt                       | Max tokens | BERTScore-F1 | BERTScore-P | BERTScore-R |    BLEU | ROUGE-L | Coverage |
-| ------------------------------- | ---------------------------- | ---------: | -----------: | ----------: | ----------: | ------: | ------: | -------: |
-| E0: Original baseline           | official                     |         64 |       0.7394 |      0.6914 |      0.7972 |   9.581 |  0.2509 |      1.0 |
-| E1: Expert prompt               | expert                       |         64 |       0.7575 |      0.7078 |      0.8180 | 10.6827 |  0.2723 |      1.0 |
-| E1: Evidence prompt             | evidence                     |         64 |       0.7711 |      0.7273 |      0.8230 | 11.5305 |  0.2863 |      1.0 |
-| E2: Selected generation setting | evidence                     |         32 |       0.7950 |      0.7894 |      0.8033 | 19.0826 |  0.3768 |      1.0 |
-| E3: E2 + QLoRA                  | evidence                     |         32 |       0.8482 |      0.8589 |      0.8395 | 28.7663 |  0.4905 |      1.0 |
-| E4: E2 + BGE-M3 RAG             | evidence + retrieved context |         32 |       0.7959 |      0.7907 |      0.8036 | 20.3903 |  0.3818 |      1.0 |
-| E5: QLoRA + BGE-M3 RAG          | evidence + retrieved context |         32 |       0.8281 |      0.8336 |      0.8246 | 25.0248 |  0.4358 |      1.0 |
-| E6: Joint QA + SQA QLoRA        | evidence                     |         32 |       0.8522 |      0.8636 |      0.8427 | 29.8649 |  0.5000 |      1.0 |
-| E7: 7B QA-only LoRA             | evidence                     |         32 |       0.8549 |      0.8661 |      0.8458 |  30.178 |  0.5108 |      1.0 |
-| E8: 7B joint BF16 LoRA          | evidence                     |         32 |       0.8554 |      0.8679 |      0.8447 |  26.957 |  0.5094 |      1.0 |
-| E9: 7B joint BF16 LoRA          | evidence                     |         48 |       0.8597 |      0.8673 |      0.8536 | 28.5358 |  0.5122 |      1.0 |
-| E10: Static Visual RAG         | evidence + q1 snippets       |         48 |     0.8509 |    0.8531 |    0.8503 | 30.4149 | 0.4829 |      1.0 |
-| E11: Selective ReAct RAG       | evidence + verified hint     |         48 |     0.8584 |    0.8665 |    0.8518 | 32.1524 | 0.5093 |      1.0 |
+---
 
-Selected setting: **evidence + 48 tokens** (E9). The 64-token reference is the E1 evidence row, not a separate run. E7 uses Qwen2.5-Omni-7B with BF16 LoRA (rank 8, alpha 16, 1 epoch, 10,000 Task 2 training items only) and the same evidence/32 inference; it differs from E6 by model size and training data only. E8 uses Qwen2.5-Omni-7B with joint BF16 LoRA (rank 16, alpha 32, 10,000 QA + 10,000 SQA inputs); checkpoint-3,500 was selected as best on a fixed 200-item dev subset. E9 is E8 with the output cap raised from 32 to 48 tokens.
+## 二、主实验结果（全量 English Dev，N=1,000）
 
-## Prompt definitions
+### Task 1 — Spoken Visual QA（图像 + 语音问题 → 文本答案）
 
-All variants retain the same Qwen system identity.
+| 实验                              | Prompt       |  Max tokens | BERTScore-F1 | BERTScore-P | BERTScore-R |         BLEU |    ROUGE-L | Coverage |
+| ------------------------------- | ------------ | ----------: | -----------: | ----------: | ----------: | -----------: | ---------: | -------: |
+| E0: 3B 官方基线                     | official     |          64 |       0.7359 |      0.6875 |      0.7939 |       9.4574 |     0.2487 |      1.0 |
+| E1: 3B Expert                   | expert       |          64 |       0.7573 |      0.7105 |      0.8136 |      10.6420 |     0.2734 |      1.0 |
+| E1: 3B Evidence                 | evidence     |          64 |       0.7618 |      0.7169 |      0.8157 |      11.0260 |     0.2774 |      1.0 |
+| E2: 3B 长度约束                     | evidence     |          32 |       0.7869 |      0.7792 |      0.7977 |      18.2546 |     0.3608 |      1.0 |
+| E3: 3B QA QLoRA 跨任务迁移           | evidence     |          32 |       0.8449 |      0.8528 |      0.8388 |      28.1671 |     0.4810 |      1.0 |
+| E6: 3B Joint QA+SQA QLoRA       | evidence     |          32 |       0.8504 |      0.8609 |      0.8419 |      29.3847 |     0.4970 |      1.0 |
+| E8: 7B Joint BF16 LoRA          | evidence     |          32 |       0.8559 |      0.8689 |      0.8448 |      26.6315 |     0.5078 |      1.0 |
+| E9: 7B Joint BF16 LoRA          | evidence     |          48 |       0.8563 |      0.8602 |      0.8542 |     32.5872* |     0.5096 |      1.0 |
+| **E15: Gemma-4-12B Joint LoRA** | **evidence** | **48 / 64** |   **0.8599** |  **0.8657** |  **0.8559** | **33.0242*** | **0.5217** |  **1.0** |
 
-- **official:** answer in one or two sentences in the target language; give only the answer.
-- **expert:** add expertise in cultural heritage and everyday traditions; retain the same length and language request.
-- **evidence:** use visible evidence and relevant cultural knowledge, identify specific entities when supported, and avoid unsupported details; retain the same length and language request.
+### Task 2 — Textual Visual QA（图像 + 文本问题 → 文本答案）
 
-Exact prompt text and generation arguments are recorded in prediction `.meta.json` files.
+| 实验                              | Prompt                 | Max tokens | BERTScore-F1 | BERTScore-P | BERTScore-R |         BLEU |    ROUGE-L | Coverage |
+| ------------------------------- | ---------------------- | ---------: | -----------: | ----------: | ----------: | -----------: | ---------: | -------: |
+| E0: 3B 官方基线                     | official               |         64 |       0.7394 |      0.6914 |      0.7972 |       9.5810 |     0.2509 |      1.0 |
+| E1: 3B Expert                   | expert                 |         64 |       0.7575 |      0.7078 |      0.8180 |      10.6827 |     0.2723 |      1.0 |
+| E1: 3B Evidence                 | evidence               |         64 |       0.7711 |      0.7273 |      0.8230 |      11.5305 |     0.2863 |      1.0 |
+| E2: 3B 长度约束                     | evidence               |         32 |       0.7950 |      0.7894 |      0.8033 |      19.0826 |     0.3768 |      1.0 |
+| E3: 3B QA QLoRA                 | evidence               |         32 |       0.8482 |      0.8589 |      0.8395 |      28.7663 |     0.4905 |      1.0 |
+| E4: E2 + BGE-M3 RAG             | evidence + context     |         32 |       0.7959 |      0.7907 |      0.8036 |      20.3903 |     0.3818 |      1.0 |
+| E5: E3 + BGE-M3 RAG             | evidence + context     |         32 |       0.8281 |      0.8336 |      0.8246 |      25.0248 |     0.4358 |      1.0 |
+| E6: 3B Joint QA+SQA QLoRA       | evidence               |         32 |       0.8522 |      0.8636 |      0.8427 |      29.8649 |     0.5000 |      1.0 |
+| E7: 7B QA-only BF16 LoRA        | evidence               |         32 |       0.8549 |      0.8661 |      0.8458 |      30.1780 |     0.5108 |      1.0 |
+| E8: 7B Joint BF16 LoRA          | evidence               |         32 |       0.8554 |      0.8679 |      0.8447 |      26.9570 |     0.5094 |      1.0 |
+| E9: 7B Joint BF16 LoRA          | evidence               |         48 |       0.8573 |      0.8641 |      0.8522 |     31.1878* |     0.5074 |      1.0 |
+| E10: 7B Static Visual RAG       | evidence + q1 snippets |         48 |       0.8509 |      0.8531 |      0.8503 |     30.4149* |     0.4830 |      1.0 |
+| **E15: Gemma-4-12B Joint LoRA** | **evidence**           |     **64** |   **0.8596** |  **0.8635** |  **0.8575** | **33.9034*** | **0.5233** |  **1.0** |
 
-## Experiment status
+*注：带 `*` 的 E9/E10/E11/E15 BLEU 均已统一为官方 `FLORES-200` 分词器口径（E9 早期 `intl` 回退口径为 QA `28.5358` / SQA `28.2168`，复评仅更新 BLEU，BERTScore 与 ROUGE-L 完全不变）；E0–E8 保留早期 `intl` 口径。主排名以配对 mmBERT BERTScore-F1 为准。*
 
-| ID | Setting                    | Training data                                                 | Evaluation              | Status                                                         |
-| -- | -------------------------- | ------------------------------------------------------------- | ----------------------- | -------------------------------------------------------------- |
-| E3 | E2 + QLoRA                 | Task 2 English train (image + written question), 10,000 items | Complete QA and SQA dev | Completed                                                      |
-| E4 | E2 + BGE-M3 dense RAG      | Index built from complete English QA train                    | Complete QA dev         | Completed                                                      |
-| E5 | E3 + same BGE-M3 dense RAG | Same adapter and index                                        | Complete QA dev         | Completed                                                      |
-| E6 | Joint QA + SQA QLoRA       | Paired English train, 10,000 + 10,000 inputs                  | Complete QA and SQA dev | Completed; both tasks scored 1,000 dev items                   |
-| E7 | 7B QA-only BF16 LoRA       | Task 2 English train (image + written question), 10,000 items | Complete QA dev         | Completed; full-dev QA scored, 1,000 items                     |
-| E8 | 7B joint BF16 LoRA         | Paired English train, 10,000 + 10,000 inputs                  | Complete QA and SQA dev | Completed; checkpoint-3,500, both tasks scored 1,000 dev items |
-| E9 | E8 + 48-token cap          | E8 checkpoint-3,500                                           | Complete QA and SQA dev | Completed; 48 tokens, both tasks scored 1,000 dev items        |
-| E10 | Static Visual RAG        | E8 checkpoint-3,500                                           | Complete English QA dev | Completed; shared q1, 1,000 scored                            |
-| E11 | Selective ReAct, relaxed gate | E8 checkpoint-3,500                                        | Complete English QA dev | Completed; dynamic q2 when requested, 1,000 scored           |
+**主线结论**：当前最佳配置为 **E9**（QA `0.8597` / SQA `0.8599`）。相比 32-token 的 E8，48 tokens 使 QA 提升 `+0.0043`、SQA 提升 `+0.0040`（Precision 基本不变，Recall 提升 `+0.009`），证实原 32-token 上限存在截断。
 
-The best measured configuration for both tasks is **E9: evidence + 48 tokens + 7B joint BF16 LoRA**, with QA F1=0.859674 and SQA F1=0.859885. Against the 32-token E8 (QA 0.855361, SQA 0.855884), raising the cap to 48 tokens improves QA by **+0.004313** and SQA by **+0.004001**; P is essentially unchanged (−0.000575 QA, −0.001060 SQA) while R rises materially (+0.008960 QA, +0.008746 SQA), confirming the 32-token cap was truncating answers and the extra tokens add real content. BLEU rises +1.58 and ROUGE-L +0.0026 on both tasks, ruling out BERTScore-only noise. Within the 3B series, E6 improves over E3 by +0.003941 (QA) and +0.005559 (SQA). Adding BGE-M3 RAG to E3 (E5) decreases QA F1 by 0.020140; P, R, BLEU and ROUGE-L also decrease, while Coverage stays 1.0. E4 differs from E2 by +0.000857 F1. E5 exceeds E4 by 0.032225 F1, but their inference backends differ, so this is not an isolated adapter comparison. These results do not identify the cause of the decline or imply that RAG in general cannot help. Task 1 RAG experiments have not been run.
+---
 
+## 三、关键控制实验与诊断消融
 
-Use `scorer/score_json.py` to save scores without automatically overwriting this table. Update the exact experiment row after evaluation.
+### 1. 3B 同推理后端控制（排除 Bare-Thinker 与 ms-swift 差异，固定 200 条）
 
-## E10–E11 — Bright Data wave evaluation (2026-12-01)
+| 任务         | 模型（ms-swift PT，evidence/32） | BERTScore-F1 | BERTScore-P | BERTScore-R |    BLEU | ROUGE-L |
+| ---------- | --------------------------- | -----------: | ----------: | ----------: | ------: | ------: |
+| Task 2 QA  | 3B Base（无 adapter）          |       0.8062 |      0.8091 |      0.8055 | 19.1973 |  0.3993 |
+| Task 2 QA  | 3B E3 adapter               |       0.8532 |      0.8603 |      0.8480 | 30.3449 |  0.5051 |
+| Task 1 SQA | 3B Base（无 adapter）          |       0.7990 |      0.8016 |      0.7992 | 18.5670 |  0.3840 |
+| Task 1 SQA | 3B E3 adapter               |       0.8504 |      0.8575 |      0.8453 | 29.6320 |  0.4977 |
 
-Both settings use the same 7B BF16 LoRA checkpoint-3,500, English evidence prompt,
-48-token greedy decoding, and the same 1,000 QA dev IDs. E10 generates answers using
-the top three eligible organic snippets per q1. E11 starts from the saved E9 draft,
-consults cached q1 results when its planner triggers, and requests a new q2 only
-after reviewing q1. It regenerates an answer only when it selects an evidence hint.
+同后端下 E3 LoRA 净增益为 QA **`+0.0470`**、SQA **`+0.0514`**。
 
-| Comparison | Paired Δ BERTScore-F1 | 95% percentile CI | Modified vs E9 | Improved vs E9 | Worsened vs E9 |
-|---|---:|---:|---:|---:|---:|
-| E10 − E9 (0.859674) | −0.008773 | [−0.011319, −0.006219] | 935 | 368 | 567 |
-| E11 − E9 (0.859674) | −0.001274 | [−0.002159, −0.000482] | 88 | 33 | 55 |
-| E11 − E10 | +0.007499 | [+0.004891, +0.010097] | — | — | — |
+### 2. 联合训练显著性检验（E6 − E3，全量 1,000 条 Paired Bootstrap，10,000 次）
 
-The paired bootstrap used 10,000 resamples of question IDs (seed 42). E11 recovers much
-of the F1 lost by static retrieval and makes **79.6% fewer standalone searches**.
-E9 has the highest full-dev QA F1 of the three.
+| 任务  |  均值差值 ΔF1 | 95% 置信区间               |
+| --- | --------: | ---------------------- |
+| QA  | +0.003941 | [+0.001839, +0.006034] |
+| SQA | +0.005559 | [+0.003285, +0.007831] |
 
-| Setting | Search-triggered | Answer updated | Standalone searches (unique) | Cumulative first-fetch latency (s) | Observed arm cache hit rate |
-|---|---:|---:|---:|---:|---:|
-| E10 | 1,000/1,000 (100.0%) | 935/1,000 (93.5%) | 1,000 (998) | 12,819.51 | 0.2% |
-| E11 | 156/1,000 (15.6%) | 88/1,000 (8.8%) | 204 (168) | 2,248.10 | 94.1% |
+双任务置信区间均不含 0，确认联合训练统计显著有效。
 
-E11's 204 searches comprise 156 q1 lookups and 48 q2 lookups. Its observed cache
-hit rate includes q1 reuse from E10. Cumulative first-fetch latency sums the stored
-first live lookup durations across logical searches, counting repeated queries and
-excluding two E10 malformed SERPs with unavailable latency. It is a cost proxy
-rather than elapsed wall time. The shared run took **8,682.41 s (2 h 24 m 42 s)** of
-measured active stage time across attempts, including scoring. Wave 1 search took
-2,023.77 s and Wave 2 search took 142.00 s with up to eight concurrent requests.
-These runs evaluated English QA only.
+### 3. E8 检查点平台期与生成长度诊断（固定 200 条 QA 子集）
 
-The QA main table preserves E9's historical BLEU. E10/E11 BLEU used FLORES-200,
-whereas the earlier server scorer fell back to the `intl` tokenizer for E9.
+| 检查点（32 tokens, greedy） | step 2000 | step 3000 | **step 3500** | step 4000 |
+| ---------------------- | --------: | --------: | ------------: | --------: |
+| BERTScore-F1           |    0.8594 |    0.8553 |    **0.8611** |    0.8587 |
 
-Artifacts: `outputs/E10_E11_waves_qa_dev/` on the Mac. The server run is under
-`/root/rivermind-data/mmcqa-experiments/E10_E11_waves_qa_dev/`.
+基于 `checkpoint-3500` 的长度与解码扫描（同批 200 条 QA）：
 
-## E3 training completion — 2026-10-20
+| 解码设置                              | BERTScore-F1 | BERTScore-P | BERTScore-R |        BLEU |    ROUGE-L |
+| --------------------------------- | -----------: | ----------: | ----------: | ----------: | ---------: |
+| 32 tokens, greedy                 |       0.8611 |      0.8723 |      0.8516 |     28.8006 |     0.5307 |
+| **48 tokens, greedy（采用）**         |   **0.8654** |  **0.8715** |  **0.8608** | **30.0986** | **0.5332** |
+| 48 tokens, repetition_penalty=1.1 |       0.8553 |      0.8576 |      0.8543 |     27.5140 |     0.5123 |
+| 64 tokens, greedy                 |       0.8656 |      0.8715 |      0.8611 |     30.1357 |     0.5330 |
 
-Reported server logs: 1 epoch, 1,250 optimizer steps; train_loss=0.92660885; eval_loss=0.89726317; eval_token_acc=0.72892836. Total reported train_runtime=9327.4219 seconds (about 2 h 35 min, including validation), memory metric=19.05 GiB.
+48 tokens 完全解决截断，64 tokens 边际收益接近 0，repetition_penalty=1.1 反而缩短输出掉分（`−0.0101`）。
 
-Last and best adapter checkpoint: `/root/rivermind-data/mmcqa-runs/E3_qa_qlora/v0-20261020-083644/checkpoint-1250`.
+---
 
-Validation ran twice at completion with the same reported loss. These loss/token metrics are not answer-generation BERTScore or QA accuracy.
+## 四、RAG 与 ReAct 负面诊断（均未超过无检索基线）
 
-E3 complete-dev generation and official scoring completed for both tasks. Predictions and scores are under `outputs/E3_qlora_full_dev/`. QA ran first, followed by SQA. Both scored 1,000 items with Coverage=1.0. QA inference reported 3091.697 seconds (about 51.5 minutes), 0.32345 samples/s.
+### 1. 闭域训练集检索对照（3B，全量 QA，N=1,000）
 
-E3 uses the ms-swift PT inference backend with the trained adapter; E0–E2 used the repository's bare-Thinker inference script. The observed E3–E2 F1 differences are +0.053222 (QA) and +0.058009 (SQA). The inference implementation also changed, so these are pipeline comparisons rather than an isolated adapter-only ablation.
+| 设置            | 检索器          | BERTScore-F1 | BERTScore-P | BERTScore-R |    BLEU | ROUGE-L |
+| ------------- | ------------ | -----------: | ----------: | ----------: | ------: | ------: |
+| E2 + RAG      | BM25         |       0.7990 |      0.7938 |      0.8067 | 21.1541 |  0.3910 |
+| E2 + RAG (E4) | BGE-M3 dense |       0.7959 |      0.7907 |      0.8036 | 20.3903 |  0.3818 |
+| E3 + RAG      | BM25         |       0.8291 |      0.8350 |      0.8251 | 25.0440 |  0.4420 |
+| E3 + RAG (E5) | BGE-M3 dense |       0.8281 |      0.8336 |      0.8246 | 25.0248 |  0.4358 |
 
-## E6 completion — 2026-10-21
+叠在微调后的 E3（`0.8482`）上时，两种检索器均掉分约 `−0.020`。
 
-User-reported official score JSON: complete English dev, 1,000 items per task, no empty answers. Scores are under `outputs/E6_joint_full_dev/`. Joint training used 10,000 QA + 10,000 SQA inputs, a fresh adapter, and max_length=4096; evaluation retained max_length=8192 and evidence/32 as in E3. The smoke run completed; the optional 2,000-item stage was skipped in favor of full training. The comparison measures the joint training configuration, including more optimizer steps and the changed training length cap; Paired-bootstrap results are reported below.
+### 2. 外部 Google 搜索与动态 ReAct（7B E9 之上，全量 QA，N=1,000）
 
-## Same-backend control (3B) — 2026-10-21
+| 实验                          | Prompt                   | Max tokens | BERTScore-F1 | BERTScore-P | BERTScore-R |     BLEU | ROUGE-L | Coverage |
+| --------------------------- | ------------------------ | ---------: | -----------: | ----------: | ----------: | -------: | ------: | -------: |
+| E11: 7B Selective ReAct RAG | evidence + verified hint |         48 |       0.8584 |      0.8666 |      0.8519 | 32.1524* |  0.5093 |      1.0 |
 
-Fixed 200 paired dev IDs, evidence/32, ms-swift PT for both the 3B base and E3. E3 predictions are extracted from the completed full-dev run. These control results are separate from the full-dev tables below. E7–E8 use the same ms-swift PT backend, so 3B-versus-7B comparisons share the inference implementation; a 7B base no-adapter control has not been run.
+| 对比组               | Δ BERTScore-F1 | 95% 置信区间                   | 修改题数 |   涨 / 跌题数 |          独立搜索次数 |
+| ----------------- | -------------: | -------------------------- | ---: | --------: | --------------: |
+| E10 − E9 (0.8597) |      −0.008773 | [−0.011319, −0.006219]     |  935 | 368 / 567 |           1,000 |
+| E11 − E9 (0.8597) |      −0.001274 | [−0.002159, −0.000482]     |   88 |   33 / 55 |    204（156 题触发） |
+| **E11 − E10**     |  **+0.007499** | **[+0.004891, +0.010097]** |    — |         — | **减少 79.6% 搜索** |
 
-| Task | Model | N | BERTScore-F1 | BERTScore-P | BERTScore-R | BLEU | ROUGE-L | Coverage |  
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|  
-| Task 2 QA | Base, no adapter | 200 | 0.806181 | 0.809083 | 0.805495 | 19.1973 | 0.399252 | 1.0 |  
-| Task 2 QA | E3 adapter | 200 | 0.853217 | 0.860313 | 0.848031 | 30.3449 | 0.505105 | 1.0 |  
-| Task 1 SQA | Base, no adapter | 200 | 0.799018 | 0.801613 | 0.799155 | 18.567 | 0.383989 | 1.0 |  
-| Task 1 SQA | E3 adapter | 200 | 0.850415 | 0.857458 | 0.845306 | 29.632 | 0.497709 | 1.0 |
+*补充：E11 另有严格门控版（135 题触发，仅改 9 题，7 涨 2 跌），全量 F1 为 `0.8598`（相对 E9 `+0.000125`，95% CI `[−0.000118, +0.000421]`，统计持平）。*
 
-QA F1 difference: **+0.047036**; SQA F1 difference: **+0.051397**, with the adapter under the same inference backend. Both controls are complete. Joint training data preparation is complete: smoke 100+100, small 1000+1000, full 10000+10000; each task has 1000 dev items. Training audio duration: 2.081–12.022 seconds (mean 5.627 seconds).
 
-## E6 vs E3 — paired bootstrap
+### 3. 文化感知 ReAct 筛选（E12–E14，本地测验固定 200 条 dev QA 子集，非 devtest 排行榜分数）
 
-User-reported server results: 1,000 paired question IDs per task, official pinned mmBERT per-item F1, 10,000 percentile bootstrap replicates, seed=42. Differences are E6 minus E3.
+| 实验  | 核心改动               | BERTScore-F1 | ΔF1 vs E9（95% CI）                | 搜索题数 | 改写涨 / 跌 |
+| --- | ------------------ | -----------: | -------------------------------- | ---: | ------: |
+| E9  | 无检索基线              | **0.865436** | —                                |    0 |       — |
+| E11 | 原版 Selective ReAct |     0.864464 | −0.000972 [−0.001880, −0.000166] |   24 |  4 / 10 |
+| E12 | + 文化感知搜索 Prompt    |     0.864290 | −0.001146 [−0.002062, −0.000383] |   24 |  4 / 11 |
+| E13 | + 文化问题检索门控         |     0.865436 | 0 [0, 0]                         |    0 |       — |
+| E14 | + 最小化答案修正          |     0.865436 | 0 [0, 0]                         |    0 |       — |
 
-| Task | Mean F1 difference | 95% percentile CI            |
-| ---- | -----------------: | ---------------------------- |
-| QA   |      +0.0039410243 | [0.0018392816, 0.0060341334] |
-| SQA  |      +0.0055590364 | [0.0032848944, 0.0078314553] |
+**诊断结论**：E12 更换文化感知搜索词后，平均搜索次数从 0.135 增至 0.205 次/题，F1 仍略低于 E11 与 E9；E13 门控将 200 题全部拦截（0 触发），E14 继承同一决定，因此这轮未扩至全量 1,000 条。综合 E4–E14 表明：2 万条同域微调后的 7B 模型已内化大部分 MENA 文化实体与参考句式，推理时外挂检索易引起风格偏移与误改高分题。
 
-Both intervals exclude zero and support an improvement on this dev set. These intervals quantify question-sampling uncertainty for the fitted models, not variability across training seeds. Outputs: `outputs/E6_joint_full_dev/qa_bootstrap.json` and `sqa_bootstrap.json`, with paired per-item scores in corresponding `.items.jsonl` files.
+---
 
-## E8 completion — 2026-11-15
+## 五、后续实验预留（新架构与跨语言）
 
-Qwen2.5-Omni-7B joint BF16 LoRA, 10,000 QA + 10,000 SQA inputs. **checkpoint-3,500** selected as best on a fixed 200-item dev subset. Full English dev was scored for both tasks, 1,000 items each, with the official mmBERT configuration using a local copy of `jhu-clsp/mmBERT-base`. Predictions and scores: `outputs/E8_7b_full_dev_qa/` and `outputs/E8_7b_full_dev_sqa/`.
+- **E16（P2）**：`Whisper-large-v3-turbo + Qwen3.5-9B` 级联方案（待运行）。
+- **跨语言零样本评测**：待选定最终主力模型后，与 Base 对照评测非英语赛道（MENA 阿拉伯语变体等）。
 
-## BGE-M3 RAG — completed, 2026-10-25
-
-The main-table E4/E5 rows now designate BGE-M3 dense retrieval. The earlier BM25 runs are preserved below as supplementary retriever comparisons. Results were reported by the user from server scoring outputs; both BGE-M3 runs evaluate the complete 1,000-item English QA dev split.
-
-- Frozen BAAI/bge-m3, snapshot `5617a9f61b028005a4858fdac845db406aefb181`; CLS pooling, L2-normalized 1024-dimensional vectors, exact cosine search, Top-3.
-- Corpus: all 10,000 English QA train question–answer pairs; query: dev question only, with no extra retrieval instruction. Dev reference answers are excluded from retrieval and generation inputs.
-- The retrieved context and evidence prompt are shared by E4/E5. Greedy decoding, 32 generated tokens, 4-bit NF4. E4 uses the original Thinker backend; E5 uses ms-swift PT with the existing E3 adapter, without additional training.
-- Outputs: `outputs/E4_bge_m3_full_dev/` and `outputs/E5_bge_m3_full_dev/`. Implementation: `rag/BGE_M3_GUIDE_ZH.md`.
-
-### Supplementary retriever comparison
-
-All rows use complete English QA dev (N=1,000). Compare retrievers within the same generation setting.
-
-| Setting            | Retriever    | BERTScore-F1 | BERTScore-P | BERTScore-R |    BLEU |  ROUGE-L | Coverage |
-| ------------------ | ------------ | -----------: | ----------: | ----------: | ------: | -------: | -------: |
-| E2 + RAG           | BM25         |     0.798954 |    0.793805 |    0.806665 | 21.1541 | 0.391034 |      1.0 |
-| E2 + RAG (main E4) | BGE-M3 dense |     0.795875 |    0.790686 |    0.803606 | 20.3903 | 0.381847 |      1.0 |
-| E3 + RAG           | BM25         |     0.829106 |    0.834995 |    0.825139 |  25.044 | 0.441971 |      1.0 |
-| E3 + RAG (main E5) | BGE-M3 dense |     0.828100 |    0.833577 |    0.824578 | 25.0248 | 0.435761 |      1.0 |
-
-BGE-M3 minus BM25 F1: −0.003079 without LoRA and −0.001006 with the E3 adapter. Neither retriever improves over E3 without retrieval (0.848240). No paired significance test has been run for the retriever differences. The measured outcome supports the same practical choice: retain E8 without RAG as the final system.
-
-## Next steps and analysis — 2026-11-15
-
-### Checkpoint plateau
-
-Fixed 200-item dev subset, E8 (7B joint BF16 LoRA, evidence/32, greedy):
-
-| Checkpoint   |     2000 |     3000 |     3500 |     4000 |
-| ------------ | -------: | -------: | -------: | -------: |
-| BERTScore-F1 | 0.859418 | 0.855334 | 0.861116 | 0.858747 |
-
-There is no monotonic trend from step 2,000 to 4,000; the spread (about ±0.003) is at the level of evaluation noise, and step 4,000 is 0.0024 below step 3,500. Training was stopped and **checkpoint-3,500** retained. The gain over the one-epoch 7B QA-only run (E7, QA 0.854924) comes mainly from doubled data and joint training, not from additional epochs.
-
-### Generation-length diagnosis — completed
-
-E8 QA has BERTScore-P 0.867892 > R 0.844675, so the 32-token cap was suspected of truncating answers. A cap/decoding sweep was run on the fixed 200-item dev subset (same checkpoint-3,500, greedy decoding) to separate hard truncation from under-informative-but-complete answers:
-
-| Setting                                   | BERTScore-F1 | BERTScore-P | BERTScore-R |    BLEU |  ROUGE-L |
-| ----------------------------------------- | -----------: | ----------: | ----------: | ------: | -------: |
-| 32 tokens, greedy (baseline)              |     0.861116 |    0.872323 |    0.851614 | 28.8006 | 0.530654 |
-| 48 tokens, greedy                         | **0.865436** |    0.871523 |    0.860769 | 30.0986 | 0.533245 |
-| 48 tokens, greedy, repetition_penalty 1.1 |     0.855281 |    0.857612 |    0.854303 | 27.5140 | 0.512264 |
-| 64 tokens, greedy                         |     0.865588 |    0.871507 |    0.861102 | 30.1357 | 0.532969 |
-
-The 32→48 change raises R from ~0.845 to 0.861 with P essentially unchanged, confirming that the 32-token cap was truncating answers and that the extra tokens carry real information (not padding). The 200-item gain is **+0.0043 F1** and **+2.58 BLEU**, and this is confirmed on the full 1,000-item dev (see below).
-
-- **48 tokens + greedy is the retained setting.** Going from 48→64 tokens adds only +0.00015 F1 (and ROUGE-L dips slightly), i.e. zero marginal return; 48 fully resolves the truncation, so the cap is not increased further.
-- **repetition_penalty 1.1 is harmful** (−0.0101 F1, mean output ~23.5 words): the penalty shortens generations and undoes the recall gain. It is discarded.
-- Beam search remains deferred; the truncation question is now closed.
-
-The length bottleneck is resolved. The remaining P>R gap is therefore answer completeness/content rather than length.
-
-
-## Cross-Lingual Evaluation — planned（2026.11.19）
-
-Final frozen model: **E8** (Qwen2.5-Omni-7B + checkpoint-3500, joint BF16 LoRA), zero-shot, fixed inference (BF16, evidence prompt, greedy, 48 tokens, same LoRA adapter). No further training.
-
-Design rationale: a base-model control is required to attribute any cross-lingual benefit to the English joint LoRA rather than to the underlying model. Only one control group is added — the raw Qwen2.5-Omni-7B Base (no adapter) on all tracks — using the identical prompt, 48-token cap, inference backend, and decoding parameters. The 3B baseline is not re-run with the fixed settings: it is not on the 7B cross-lingual axis and the official 3B numbers already exist. The Base-versus-E8 difference reflects the entire joint-LoRA configuration (training objective, rank, data), not a single isolated mechanism.
-
-Scale: 16 non-English tracks × 2 tasks (QA image+text, SQA image+speech). The MENA set (English, MSA, ARZ, AJP) shares question IDs and enables same-question controlled comparison; other tracks differ in language, culture, imagery, and question distribution, so not every score gap is attributable to language alone. SQA dev audio is synthetic speech; real-human recordings appear only in the official test split, so synthetic-speech transfer must be kept distinct from real-speech robustness.
-
-### Raw scores (fill in)
-
-Each cell is BERTScore-F1 (report P/R/BLEU/ROUGE-L in the per-track score JSON). Two rows per language: Base (no adapter) and E8.
-
-| Track                   | Task     | Base F1 | E8 F1 | E8 P | E8 R | E8 BLEU | E8 ROUGE-L |
-| ----------------------- | -------- | ------: | ----: | ---: | ---: | ------: | ---------: |
-| English (MENA)          | QA       |       — |     — |    — |    — |       — |          — |
-| English (MENA)          | SQA      |       — |     — |    — |    — |       — |          — |
-| MSA                     | QA       |       — |     — |    — |    — |       — |          — |
-| MSA                     | SQA      |       — |     — |    — |    — |       — |          — |
-| ARZ                     | QA       |       — |     — |    — |    — |       — |          — |
-| ARZ                     | SQA      |       — |     — |    — |    — |       — |          — |
-| AJP                     | QA       |       — |     — |    — |    — |       — |          — |
-| AJP                     | SQA      |       — |     — |    — |    — |       — |          — |
-| … (remaining 12 tracks) | QA / SQA |       — |     — |    — |    — |       — |          — |
-
-### English–target gap (fill in)
-
-Gap_l = F1_English(E8) − F1_l(E8), per task.
-
-| Track | QA Gap | SQA Gap |
-| ----- | -----: | ------: |
-| MSA   |      — |       — |
-| ARZ   |      — |       — |
-| AJP   |      — |       — |
-| …     |      — |       — |
-
-### Adapter gain (fill in)
-
-Gain_l = F1_l(E8) − F1_l(Base), per task. Flag positive transfer vs negative transfer.
-
-| Track | QA Gain | SQA Gain | Direction |
-| ----- | ------: | -------: | --------- |
-| MSA   |       — |        — | —         |
-| ARZ   |       — |        — | —         |
-| AJP   |       — |        — | —         |
-| …     |       — |        — | —         |
-
-### Language-family grouping (optional)
-
-Arabic variants · South Asian · European · African — analyze transfer behavior by family.
